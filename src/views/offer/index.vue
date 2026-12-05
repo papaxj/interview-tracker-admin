@@ -66,6 +66,9 @@ const {
   onSaved: load,
 })
 
+// 模板中通过 ref="formRef" 绑定表单实例
+void formRef
+
 async function fetchApplications() {
   const userId = appStore.currentUserId
   const [appRes, companyRes] = await Promise.all([

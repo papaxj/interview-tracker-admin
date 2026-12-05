@@ -73,6 +73,9 @@ const {
   onSaved: loadData,
 })
 
+// 模板中通过 ref="roundFormRef" 绑定表单实例
+void roundFormRef
+
 function openRoundEdit(row: InterviewRoundVo) {
   openRoundEditRaw(row.id, {
     applicationId: applicationId.value,

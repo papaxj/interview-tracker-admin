@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
+import { onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { getCompanyList, type CompanyVo } from '@/api/company'
@@ -26,10 +26,6 @@ const { translate, loadDicts } = useDictLabel()
 const companies = ref<CompanyVo[]>([])
 const allApps = ref<JobApplicationVo[]>([])
 const stats = ref({ companies: 0, applications: 0, offers: 0 })
-
-const companyMap = computed<Record<number, string>>(() =>
-  Object.fromEntries(companies.value.map((c) => [c.id, c.name ?? `ID-${c.id}`])),
-)
 
 // ---- 图表 refs ----
 const trendChartRef = ref<HTMLDivElement>()

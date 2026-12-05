@@ -7,7 +7,6 @@ import { usePagination } from '@/composables/usePagination'
 import { useDict } from '@/composables/useDict'
 import { useDictLabel } from '@/composables/useDictLabel'
 import { useAppStore } from '@/stores/app'
-import { formatDate } from '@/utils/format'
 
 const router = useRouter()
 const appStore = useAppStore()

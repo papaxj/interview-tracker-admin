@@ -2,7 +2,7 @@ import { computed, reactive, ref } from 'vue'
 import type { FormInstance } from 'element-plus'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 
-export interface UseCrudDialogOptions<TForm extends Record<string, unknown>> {
+export interface UseCrudDialogOptions<TForm extends object> {
   /** 实体名称，用于弹窗标题和提示信息，例如 '投递'、'面试'、'Offer' */
   label: string
   /** 表单默认值工厂 */
@@ -19,7 +19,7 @@ export interface UseCrudDialogOptions<TForm extends Record<string, unknown>> {
  *          openCreate, openEdit, close, doSubmit, doDelete } =
  *   useCrudDialog({ label: '投递', defaultForm, onSaved: fetchList })
  */
-export function useCrudDialog<TForm extends Record<string, unknown>>(
+export function useCrudDialog<TForm extends object>(
   options: UseCrudDialogOptions<TForm>,
 ) {
   const dialogVisible = ref(false)
@@ -84,7 +84,7 @@ export function useCrudDialog<TForm extends Record<string, unknown>>(
 
   /** 执行删除 —— 内置确认弹窗 */
   async function doDelete(
-    id: number,
+    _id: number,
     name: string,
     deleteApi: () => Promise<unknown>,
   ) {

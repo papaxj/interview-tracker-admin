@@ -62,6 +62,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/dict/index.vue'),
         meta: { title: '数据字典' },
       },
+      {
+        path: 'home',
+        name: 'Home',
+        component: () => import('@/views/home/index.vue'),
+        meta: { title: '家庭物品' },
+      },
     ],
   },
 ]

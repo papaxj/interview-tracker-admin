@@ -82,6 +82,9 @@ const {
   onSaved: load,
 })
 
+// 模板中通过 ref="formRef" 绑定表单实例
+void formRef
+
 async function fetchCompanies() {
   const res = await getCompanyList({ page: 1, size: 100, userId: appStore.currentUserId })
   companies.value = res.content

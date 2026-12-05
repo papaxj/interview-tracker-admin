@@ -9,6 +9,7 @@ import {
   Trophy,
   Collection,
   User,
+  House,
 } from '@element-plus/icons-vue'
 
 const route = useRoute()
@@ -24,6 +25,7 @@ const menuItems = [
   { path: '/offer', title: 'Offer', icon: Trophy },
   { path: '/identity', title: '身份信息查询', icon: User },
   { path: '/dict', title: '数据字典', icon: Collection },
+  { path: '/home', title: '家庭物品', icon: House },
 ]
 
 function navigate(path: string) {

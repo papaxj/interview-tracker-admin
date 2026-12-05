@@ -6,5 +6,12 @@ export type { SysDictTypeVo, SysDictTypeSaveRequest, SysDictItemVo, SysDictItemS
 export type { InterviewRoundVo, InterviewRoundSaveRequest } from '@/api/interview'
 export type { InterviewQuestionVo, InterviewQuestionSaveRequest } from '@/api/interview-question'
 export type { OfferInfoVo, OfferInfoSaveRequest } from '@/api/offer'
+export type {
+  HomeLocationVo,
+  HomeLocationSaveRequest,
+  HomeItemVo,
+  HomeItemSaveRequest,
+  HomeImageVo,
+} from '@/api/home'
 export type { MyUserVo } from '@/api/my-user'
 export type { SysUserVo } from '@/api/user'

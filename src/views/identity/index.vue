@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from 'vue'
-import { Loading } from '@element-plus/icons-vue'
 import { scrollQueryIdentity, type IdentityInfoVo } from '@/api/identity'
 import { formatDate } from '@/utils/format'
 import { useDictLabel } from '@/composables/useDictLabel'
@@ -23,7 +22,6 @@ const hasMore = ref(true)
 // 记录每页的 cursor 位置，支持翻页
 const cursorStack = ref<number[]>([0])
 const currentPage = ref(1)
-const total = ref(0)
 
 async function fetchPage() {
   if (loading.value) return
