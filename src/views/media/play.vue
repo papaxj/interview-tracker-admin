@@ -12,7 +12,7 @@ import { formatDuration, formatSize, useMediaProgress } from '@/composables/useM
 
 const route = useRoute()
 const router = useRouter()
-const { get, getEpisodeTime, save } = useMediaProgress()
+const { fetch, get, getEpisodeTime, save } = useMediaProgress()
 
 const titleId = computed(() => String(route.params.titleId ?? ''))
 const title = ref<MediaTitleVo | null>(null)
@@ -44,6 +44,8 @@ let lastSaveAt = 0
 let networkErrors = 0
 
 onMounted(async () => {
+  // 先装载服务端进度，再决定断点续播的集数与时间点
+  await fetch()
   try {
     const library = await getMediaLibrary()
     title.value = library.titles.find((t) => t.id === titleId.value) ?? null

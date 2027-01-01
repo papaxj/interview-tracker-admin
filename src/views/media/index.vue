@@ -3,11 +3,14 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Film, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { getMediaLibrary, getThumbnailUrl, type MediaLibraryVo, type MediaTitleVo } from '@/api/media'
+import {
+  getMediaLibrary, getThumbnailUrl, refreshMediaLibrary, setCoverAt,
+  type MediaLibraryVo, type MediaTitleVo,
+} from '@/api/media'
 import { formatDuration, formatSize, useMediaProgress } from '@/composables/useMediaProgress'
 
 const router = useRouter()
-const { get, remove } = useMediaProgress()
+const { fetch, get, remove } = useMediaProgress()
 
 const library = ref<MediaLibraryVo | null>(null)
 const loading = ref(false)
@@ -17,17 +20,7 @@ const keyword = ref('')
 const loadedThumbs = ref<Set<string>>(new Set())
 const failedThumbs = ref<Set<string>>(new Set())
 
-// 「换一帧」选中的时间点保存在本地，刷新后保持
-const THUMB_AT_KEY = 'k2-media-thumb-at'
-function loadThumbAt(): Record<string, number> {
-  try {
-    return JSON.parse(localStorage.getItem(THUMB_AT_KEY) || '{}') as Record<string, number>
-  } catch {
-    return {}
-  }
-}
-const thumbAt = ref<Record<string, number>>(loadThumbAt())
-
+// 封面截帧时间点由后端 media_title.cover_at 持久化，随影视库清单一起返回
 const gradients = [
   'linear-gradient(135deg, #4f6ef7 0%, #7b5cf0 100%)',
   'linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%)',
@@ -53,11 +46,12 @@ const filteredTitles = computed(() => {
     || t.episodes.some((e) => e.title.toLowerCase().includes(kw)))
 })
 
-async function load(showMessage = false) {
+async function load(showMessage = false, rescan = false) {
   loading.value = true
   try {
-    library.value = await getMediaLibrary()
-    if (showMessage) ElMessage.success('目录扫描完成')
+    // 常规查询读 Redis/MySQL 缓存；重新扫描才会遍历电影目录并回写数据库
+    library.value = rescan ? await refreshMediaLibrary() : await getMediaLibrary()
+    if (showMessage) ElMessage.success(rescan ? '目录扫描完成，已写入数据库' : '查询完成')
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '读取影视库失败')
   } finally {
@@ -85,8 +79,8 @@ function thumbId(title: MediaTitleVo) {
   return title.episodes[0]?.id ?? title.id
 }
 
-function thumbUrl(id: string) {
-  return getThumbnailUrl(id, thumbAt.value[id])
+function thumbUrl(title: MediaTitleVo) {
+  return getThumbnailUrl(thumbId(title), title.coverAt ?? undefined)
 }
 
 function addTo(set: typeof loadedThumbs, id: string) {
@@ -111,16 +105,30 @@ function onThumbFail(id: string) {
   removeFrom(loadedThumbs, id)
 }
 
-/** 随机换一帧电影画面做封面（60~600 秒之间） */
-function changeThumb(title: MediaTitleVo, event: Event) {
+/** 随机换一帧电影画面做封面（60~600 秒之间），时间点落库 */
+async function changeThumb(title: MediaTitleVo, event: Event) {
   event.stopPropagation()
   const id = thumbId(title)
-  thumbAt.value = { ...thumbAt.value, [id]: Math.floor(60 + Math.random() * 540) }
-  localStorage.setItem(THUMB_AT_KEY, JSON.stringify(thumbAt.value))
-  removeFrom(failedThumbs, id)
+  const at = Math.floor(60 + Math.random() * 540)
+  try {
+    await setCoverAt(title.id, at)
+    if (library.value) {
+      library.value = {
+        ...library.value,
+        titles: library.value.titles.map((t) => (t.id === title.id ? { ...t, coverAt: at } : t)),
+      }
+    }
+    removeFrom(failedThumbs, id)
+    removeFrom(loadedThumbs, id)
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '保存封面时间点失败')
+  }
 }
 
-onMounted(() => load())
+onMounted(async () => {
+  await fetch()
+  await load()
+})
 </script>
 
 <template>
@@ -136,7 +144,8 @@ onMounted(() => load())
         </div>
         <div class="media-library__actions">
           <el-input v-model="keyword" placeholder="搜索片名" clearable style="width: 200px" :prefix-icon="Search" />
-          <el-button type="primary" :icon="Refresh" @click="load(true)">查询</el-button>
+          <el-button :icon="Refresh" @click="load(true, true)">重新扫描</el-button>
+          <el-button type="primary" :icon="Search" @click="load(true)">查询</el-button>
         </div>
       </div>
 
@@ -154,7 +163,7 @@ onMounted(() => load())
           <div class="movie-card__cover" :style="coverStyle(title)">
             <img
               v-if="!failedThumbs.has(thumbId(title))"
-              :src="thumbUrl(thumbId(title))"
+              :src="thumbUrl(title)"
               class="movie-card__poster"
               :class="{ 'is-loaded': loadedThumbs.has(thumbId(title)) }"
               loading="lazy"

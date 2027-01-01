@@ -1,4 +1,7 @@
 import { ref } from 'vue'
+import {
+  deleteMediaProgress, getMediaProgress, saveMediaProgress, type MediaProgressVo,
+} from '@/api/media'
 
 const STORAGE_KEY = 'k2-media-progress'
 
@@ -20,7 +23,22 @@ export interface TitleProgress {
 
 type ProgressMap = Record<string, TitleProgress>
 
-function load(): ProgressMap {
+/** 模块级响应式状态，列表页与播放页共享；数据源为后端 MySQL + Redis 缓存 */
+const progress = ref<ProgressMap>({})
+let loaded = false
+
+function toTitleProgress(vo: MediaProgressVo): TitleProgress {
+  return {
+    episodeId: vo.episodeId,
+    episodeTitle: vo.episodeTitle,
+    time: vo.time,
+    duration: vo.duration,
+    updatedAt: vo.updatedAt,
+    episodeTimes: vo.episodeTimes ?? {},
+  }
+}
+
+function loadLocal(): ProgressMap {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     return raw ? (JSON.parse(raw) as ProgressMap) : {}
@@ -29,10 +47,8 @@ function load(): ProgressMap {
   }
 }
 
-// 模块级响应式状态，列表页与播放页共享
-const progress = ref<ProgressMap>(load())
-
-function persist() {
+/** 仅在后端不可用或写满时作为离线兜底，正常路径由 MySQL 持久化 */
+function persistLocal() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(progress.value))
   } catch {
@@ -41,6 +57,22 @@ function persist() {
 }
 
 export function useMediaProgress() {
+  /** 从后端装载全部进度（Redis 优先），接口异常时回退到本地副本 */
+  async function fetch() {
+    if (loaded) return
+    try {
+      const map = await getMediaProgress()
+      progress.value = Object.fromEntries(
+        Object.entries(map).map(([titleId, vo]) => [titleId, toTitleProgress(vo)]),
+      )
+      persistLocal()
+    } catch {
+      progress.value = loadLocal()
+    } finally {
+      loaded = true
+    }
+  }
+
   function get(titleId: string): TitleProgress | undefined {
     return progress.value[titleId]
   }
@@ -50,6 +82,7 @@ export function useMediaProgress() {
     return item?.time ?? 0
   }
 
+  /** 乐观更新内存保证界面即时响应，异步落库（MySQL）并同步 Redis */
   function save(titleId: string, data: {
     episodeId: string
     episodeTitle: string
@@ -59,28 +92,30 @@ export function useMediaProgress() {
     const previous = progress.value[titleId]
     const episodeTimes: Record<string, EpisodeProgress> = { ...(previous?.episodeTimes ?? {}) }
     episodeTimes[data.episodeId] = { time: data.time, duration: data.duration }
-    progress.value = {
-      ...progress.value,
-      [titleId]: {
-        episodeId: data.episodeId,
-        episodeTitle: data.episodeTitle,
-        time: data.time,
-        duration: data.duration,
-        updatedAt: Date.now(),
-        episodeTimes,
-      },
+    const next: TitleProgress = {
+      episodeId: data.episodeId,
+      episodeTitle: data.episodeTitle,
+      time: data.time,
+      duration: data.duration,
+      updatedAt: Date.now(),
+      episodeTimes,
     }
-    persist()
+    progress.value = { ...progress.value, [titleId]: next }
+    persistLocal()
+    void saveMediaProgress(titleId, data).catch(() => {
+      // 后端不可用时保留本地副本，下次 fetch 成功后再以服务端为准
+    })
   }
 
   function remove(titleId: string) {
     const next = { ...progress.value }
     delete next[titleId]
     progress.value = next
-    persist()
+    persistLocal()
+    void deleteMediaProgress(titleId).catch(() => {})
   }
 
-  return { progress, get, getEpisodeTime, save, remove }
+  return { progress, fetch, get, getEpisodeTime, save, remove }
 }
 
 /** 秒 -> 01:23:45 / 12:34 */
