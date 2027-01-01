@@ -68,6 +68,18 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/home/index.vue'),
         meta: { title: '家庭物品' },
       },
+      {
+        path: 'media',
+        name: 'Media',
+        component: () => import('@/views/media/index.vue'),
+        meta: { title: '本地影视' },
+      },
+      {
+        path: 'media/play/:titleId',
+        name: 'MediaPlay',
+        component: () => import('@/views/media/play.vue'),
+        meta: { title: '播放' },
+      },
     ],
   },
 ]
