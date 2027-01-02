@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import {
-  deleteMediaProgress, getMediaProgress, saveMediaProgress, type MediaProgressVo,
+  deleteMediaProgress, getMediaProgress, saveMediaPreference, saveMediaProgress,
+  type MediaProgressVo, type MediaQuality,
 } from '@/api/media'
 
 const STORAGE_KEY = 'k2-media-progress'
@@ -19,6 +20,12 @@ export interface TitleProgress {
   duration: number
   updatedAt: number
   episodeTimes: Record<string, EpisodeProgress>
+  /** 音轨偏好（同类轨道相对序号，null 表示默认） */
+  audioIndex: number | null
+  /** 字幕偏好（同类轨道相对序号，null 表示关闭） */
+  subtitleIndex: number | null
+  /** 该影片/剧集上次选择的清晰度，null 表示自动（推荐） */
+  quality: MediaQuality | null
 }
 
 type ProgressMap = Record<string, TitleProgress>
@@ -35,7 +42,16 @@ function toTitleProgress(vo: MediaProgressVo): TitleProgress {
     duration: vo.duration,
     updatedAt: vo.updatedAt,
     episodeTimes: vo.episodeTimes ?? {},
+    audioIndex: vo.audioIndex ?? null,
+    subtitleIndex: vo.subtitleIndex ?? null,
+    quality: normalizeQuality(vo.quality),
   }
+}
+
+/** 只接受后端约定的清晰度取值，防止旧数据/异常值导致下拉框无选中项 */
+function normalizeQuality(value: MediaQuality | null | undefined): MediaQuality | null {
+  return value === 'auto' || value === 'original' || value === '1080p' || value === '720p'
+    ? value : null
 }
 
 function loadLocal(): ProgressMap {
@@ -99,12 +115,43 @@ export function useMediaProgress() {
       duration: data.duration,
       updatedAt: Date.now(),
       episodeTimes,
+      audioIndex: previous?.audioIndex ?? null,
+      subtitleIndex: previous?.subtitleIndex ?? null,
+      quality: previous?.quality ?? null,
     }
     progress.value = { ...progress.value, [titleId]: next }
     persistLocal()
     void saveMediaProgress(titleId, data).catch(() => {
       // 后端不可用时保留本地副本，下次 fetch 成功后再以服务端为准
     })
+  }
+
+  /** 乐观更新音轨/字幕/清晰度偏好并异步落库（MySQL + Redis），一次提交全部偏好 */
+  function setPreference(
+    titleId: string,
+    audioIndex: number,
+    subtitleIndex: number,
+    quality: MediaQuality | null,
+  ) {
+    const previous = progress.value[titleId]
+    const next: TitleProgress = {
+      episodeId: previous?.episodeId ?? '',
+      episodeTitle: previous?.episodeTitle ?? '',
+      time: previous?.time ?? 0,
+      duration: previous?.duration ?? 0,
+      updatedAt: Date.now(),
+      episodeTimes: previous?.episodeTimes ?? {},
+      audioIndex,
+      subtitleIndex,
+      quality: normalizeQuality(quality),
+    }
+    progress.value = { ...progress.value, [titleId]: next }
+    persistLocal()
+    void saveMediaPreference(titleId, {
+      audioIndex,
+      subtitleIndex,
+      quality: normalizeQuality(quality),
+    }).catch(() => {})
   }
 
   function remove(titleId: string) {
@@ -115,7 +162,7 @@ export function useMediaProgress() {
     void deleteMediaProgress(titleId).catch(() => {})
   }
 
-  return { progress, fetch, get, getEpisodeTime, save, remove }
+  return { progress, fetch, get, getEpisodeTime, save, setPreference, remove }
 }
 
 /** 秒 -> 01:23:45 / 12:34 */

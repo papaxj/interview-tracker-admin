@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Film, Refresh, Search } from '@element-plus/icons-vue'
+import { Film, Refresh, Search, Star } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import {
   getMediaLibrary, getThumbnailUrl, refreshMediaLibrary, setCoverAt,
   type MediaLibraryVo, type MediaTitleVo,
 } from '@/api/media'
 import { formatDuration, formatSize, useMediaProgress } from '@/composables/useMediaProgress'
+import { scoreToStars, useMediaRatings } from '@/composables/useMediaRatings'
+import MediaRatingDialog from './components/MediaRatingDialog.vue'
 
 const router = useRouter()
 const { fetch, get, remove } = useMediaProgress()
+const { fetch: fetchRatings, get: getRating } = useMediaRatings()
+
+const ratingDialog = ref(false)
+const ratingTarget = ref<MediaTitleVo | null>(null)
 
 const library = ref<MediaLibraryVo | null>(null)
 const loading = ref(false)
@@ -74,6 +80,12 @@ function clearProgress(title: MediaTitleVo, event: Event) {
   ElMessage.success('已清除观看进度')
 }
 
+function openRating(title: MediaTitleVo, event: Event) {
+  event.stopPropagation()
+  ratingTarget.value = title
+  ratingDialog.value = true
+}
+
 /** 剧集取第一集的画面作为整部剧的封面 */
 function thumbId(title: MediaTitleVo) {
   return title.episodes[0]?.id ?? title.id
@@ -126,7 +138,7 @@ async function changeThumb(title: MediaTitleVo, event: Event) {
 }
 
 onMounted(async () => {
-  await fetch()
+  await Promise.all([fetch(), fetchRatings()])
   await load()
 })
 </script>
@@ -189,6 +201,22 @@ onMounted(async () => {
               {{ title.type === 'series' ? `${title.episodeCount} 集` : title.episodes[0]?.extension?.toUpperCase() }}
               · {{ formatSize(title.totalSize) }}
             </div>
+            <button class="movie-card__rating" :title="`给《${title.name}》评分`" @click="openRating(title, $event)">
+              <template v-if="getRating(title.id)?.count">
+                <span class="movie-card__rating-score">{{ getRating(title.id)?.average.toFixed(1) }}</span>
+                <el-rate
+                  :model-value="scoreToStars(getRating(title.id)?.average ?? 0)"
+                  :max="5" allow-half disabled size="small" text-color="#ffac2d" />
+                <span class="movie-card__rating-count">{{ getRating(title.id)?.count }} 人</span>
+              </template>
+              <template v-else>
+                <el-icon :size="13"><Star /></el-icon>
+                <span>去评分</span>
+              </template>
+              <span v-if="getRating(title.id)?.myScore" class="movie-card__mine">
+                我 {{ getRating(title.id)?.myScore }} 分
+              </span>
+            </button>
             <div v-if="get(title.id)" class="movie-card__progress">
               <div class="movie-card__progress-text">
                 <span>看到 {{ get(title.id)?.episodeTitle }} · {{ formatDuration(get(title.id)?.time ?? 0) }}</span>
@@ -203,6 +231,11 @@ onMounted(async () => {
         </div>
       </div>
     </el-card>
+
+    <MediaRatingDialog
+      v-model="ratingDialog"
+      :title-id="ratingTarget?.id ?? ''"
+      :title-name="ratingTarget?.name" />
   </div>
 </template>
 
@@ -399,6 +432,43 @@ onMounted(async () => {
     margin-top: 4px;
     font-size: 12px;
     color: $text-secondary;
+  }
+
+  &__rating {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    margin-top: 7px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font-size: 12px;
+    color: $text-secondary;
+    cursor: pointer;
+
+    &:hover {
+      color: #ffac2d;
+    }
+  }
+
+  &__rating-score {
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    color: #ffac2d;
+  }
+
+  &__rating-count {
+    font-size: 11px;
+    color: $text-secondary;
+  }
+
+  &__mine {
+    margin-left: auto;
+    font-size: 11px;
+    color: $primary-color;
+    white-space: nowrap;
   }
 
   &__progress {

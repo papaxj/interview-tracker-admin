@@ -1,18 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Film, VideoPlay } from '@element-plus/icons-vue'
+import { ArrowLeft, Film, StarFilled, VideoPlay } from '@element-plus/icons-vue'
 import Hls from 'hls.js'
 import { ElMessage } from 'element-plus'
 import {
-  getDirectUrl, getHlsUrl, getMediaInfo, getMediaLibrary,
-  type MediaEpisodeVo, type MediaInfoVo, type MediaQuality, type MediaTitleVo,
+  getDirectUrl, getHlsUrl, getMediaInfo, getMediaLibrary, getSubtitleUrl,
+  type MediaEpisodeVo, type MediaInfoVo, type MediaQuality, type MediaTitleVo, type MediaTrackVo,
 } from '@/api/media'
 import { formatDuration, formatSize, useMediaProgress } from '@/composables/useMediaProgress'
+import { scoreToStars, useMediaRatings } from '@/composables/useMediaRatings'
+import MediaRatingDialog from './components/MediaRatingDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { fetch, get, getEpisodeTime, save } = useMediaProgress()
+const { fetch, get, getEpisodeTime, save, setPreference } = useMediaProgress()
+const { fetch: fetchRatings, get: getRating } = useMediaRatings()
+
+const ratingDialog = ref(false)
 
 const titleId = computed(() => String(route.params.titleId ?? ''))
 const title = ref<MediaTitleVo | null>(null)
@@ -33,7 +38,39 @@ const qualityOptions: { label: string; value: MediaQuality }[] = [
   { label: '720P（更流畅）', value: '720p' },
 ]
 
-const mode = computed(() => info.value?.nativePlayable ? '原生直连' : 'HLS 实时转码')
+// 轨道偏好用同类轨道的相对序号，跨集通用，落 MySQL 并缓存到 Redis
+const audioOrdinal = ref(-1)
+const subtitleOrdinal = ref(-1)
+
+const audioTracks = computed<MediaTrackVo[]>(() => info.value?.audioTracks ?? [])
+const subtitleTracks = computed<MediaTrackVo[]>(() => info.value?.subtitleTracks ?? [])
+const audioOptions = computed(() => [
+  { label: '默认音轨', value: -1 },
+  ...audioTracks.value.map((t) => ({ label: t.label, value: t.ordinal })),
+])
+const subtitleOptions = computed(() => [
+  { label: '关闭字幕', value: -1 },
+  ...subtitleTracks.value.map((t) => ({ label: t.label, value: t.ordinal })),
+])
+const selectedAudio = computed(() => audioTracks.value.find((t) => t.ordinal === audioOrdinal.value) ?? null)
+const selectedSubtitle = computed(() => subtitleTracks.value.find((t) => t.ordinal === subtitleOrdinal.value) ?? null)
+/** 传给后端的 ffprobe 绝对流索引 */
+const audioStreamIndex = computed(() => selectedAudio.value?.index ?? -1)
+const burnSubtitleIndex = computed(() =>
+  selectedSubtitle.value?.mode === 'burn' ? selectedSubtitle.value.index : -1)
+const externalSubtitle = computed(() =>
+  selectedSubtitle.value?.mode === 'external' ? selectedSubtitle.value : null)
+const externalSubtitleUrl = computed(() =>
+  externalSubtitle.value && currentEpisode.value
+    ? getSubtitleUrl(currentEpisode.value.id, externalSubtitle.value.index) : '')
+
+/** 多音轨或需烧录图形字幕时必须走 HLS；外挂 WebVTT 在直连模式下也能用 <track> 挂载 */
+const useDirect = computed(() => !!info.value?.nativePlayable
+  && audioTracks.value.length <= 1 && burnSubtitleIndex.value < 0)
+const mode = computed(() => {
+  if (useDirect.value) return '原生直连'
+  return burnSubtitleIndex.value >= 0 ? 'HLS 转码（字幕烧录）' : 'HLS 实时转码'
+})
 const currentIndex = computed(() =>
   title.value?.episodes.findIndex((e) => e.id === currentEpisode.value?.id) ?? -1)
 const nextEpisode = computed(() =>
@@ -42,10 +79,17 @@ const nextEpisode = computed(() =>
 let hls: Hls | null = null
 let lastSaveAt = 0
 let networkErrors = 0
+/** 当前播放源实际使用的烧录字幕索引，用于判断切换字幕时是否需要重建播放源 */
+let activeBurnIndex = -1
 
 onMounted(async () => {
-  // 先装载服务端进度，再决定断点续播的集数与时间点
-  await fetch()
+  // 先装载服务端进度、轨道偏好与评分，再决定断点续播的集数与时间点
+  await Promise.all([fetch(), fetchRatings()])
+  const saved = get(titleId.value)
+  audioOrdinal.value = saved?.audioIndex ?? -1
+  subtitleOrdinal.value = saved?.subtitleIndex ?? -1
+  // 按影片/剧集恢复上次选择的清晰度；没调过就是自动（推荐）
+  quality.value = saved?.quality ?? 'auto'
   try {
     const library = await getMediaLibrary()
     title.value = library.titles.find((t) => t.id === titleId.value) ?? null
@@ -93,6 +137,7 @@ function attachSource() {
   const mediaInfo = info.value
   if (!video || !episode || !mediaInfo) return Promise.resolve()
 
+  activeBurnIndex = burnSubtitleIndex.value
   const resumeAt = getEpisodeTime(titleId.value, episode.id)
   restoring.value = resumeAt > 5
   return new Promise<void>((resolve) => {
@@ -118,7 +163,7 @@ function attachSource() {
     // 转码较慢时给一个兜底，避免加载状态一直挂着
     window.setTimeout(finish, 15000)
 
-    if (mediaInfo.nativePlayable) {
+    if (useDirect.value) {
       video.src = getDirectUrl(episode.id)
       tryPlay(video)
     } else if (Hls.isSupported()) {
@@ -128,7 +173,7 @@ function attachSource() {
         backBufferLength: 30,
         enableWorker: true,
       })
-      hls.loadSource(getHlsUrl(episode.id, quality.value))
+      hls.loadSource(getHlsUrl(episode.id, quality.value, audioStreamIndex.value, burnSubtitleIndex.value))
       hls.attachMedia(video)
       hls.on(Hls.Events.MANIFEST_PARSED, () => tryPlay(video))
       hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -178,11 +223,32 @@ function destroyPlayer() {
   }
 }
 
-function changeQuality() {
+function reloadSource() {
   if (!currentEpisode.value) return
   persistCurrentTime()
   destroyPlayer()
   attachSource()
+}
+
+/** 调整清晰度后立即按条目落库，下次打开本影片/剧集自动沿用 */
+function changeQuality() {
+  setPreference(titleId.value, audioOrdinal.value, subtitleOrdinal.value, quality.value)
+  reloadSource()
+}
+
+/** 音轨在视频流里，切换必须重建播放源 */
+function changeAudio() {
+  setPreference(titleId.value, audioOrdinal.value, subtitleOrdinal.value, quality.value)
+  reloadSource()
+}
+
+/**
+ * 外挂字幕切换只需换 <track>，不打断播放；
+ * 涉及烧录字幕或直连/HLS 模式变化时重建播放源，否则画面里会残留已烧录的字幕。
+ */
+function changeSubtitle() {
+  setPreference(titleId.value, audioOrdinal.value, subtitleOrdinal.value, quality.value)
+  if (burnSubtitleIndex.value !== activeBurnIndex) reloadSource()
 }
 
 function onTimeUpdate() {
@@ -237,6 +303,16 @@ function goBack() {
         <el-tag v-if="title?.type === 'series'" size="small" type="info">{{ title.episodeCount }} 集</el-tag>
       </div>
       <div class="media-play__right">
+        <el-select
+          v-if="info && audioTracks.length > 1" v-model="audioOrdinal"
+          style="width: 230px" placeholder="音轨" @change="changeAudio">
+          <el-option v-for="opt in audioOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+        <el-select
+          v-if="info && subtitleTracks.length" v-model="subtitleOrdinal"
+          style="width: 250px" placeholder="字幕" @change="changeSubtitle">
+          <el-option v-for="opt in subtitleOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
         <el-select v-model="quality" style="width: 150px" @change="changeQuality">
           <el-option v-for="opt in qualityOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
@@ -250,7 +326,12 @@ function goBack() {
     <div class="play-layout">
       <div class="player-panel" v-loading="loading || restoring">
         <div class="player-panel__video">
-          <video ref="videoRef" controls playsinline @timeupdate="onTimeUpdate" @pause="persistCurrentTime" @ended="onEnded" />
+          <video ref="videoRef" controls playsinline @timeupdate="onTimeUpdate" @pause="persistCurrentTime" @ended="onEnded">
+            <track
+              v-if="externalSubtitleUrl" :key="externalSubtitleUrl" kind="subtitles"
+              :src="externalSubtitleUrl" :srclang="externalSubtitle?.language || 'zh'"
+              :label="externalSubtitle?.label" default />
+          </video>
           <div v-if="needUserPlay" class="play-mask" @click="userPlay">
             <el-icon :size="46"><VideoPlay /></el-icon>
             <span>点击播放</span>
@@ -263,9 +344,29 @@ function goBack() {
             <strong>{{ currentEpisode.title }}</strong>
             <span v-if="title?.type === 'series'">第 {{ currentIndex + 1 }} / {{ title.episodeCount }} 集</span>
           </div>
+          <div class="player-panel__rating">
+            <template v-if="getRating(titleId)?.count">
+              <span class="player-panel__rating-score">{{ getRating(titleId)?.average.toFixed(1) }}</span>
+              <el-rate
+                :model-value="scoreToStars(getRating(titleId)?.average ?? 0)"
+                :max="5" allow-half disabled size="small" text-color="#ffac2d" />
+              <span>{{ getRating(titleId)?.count }} 人评分</span>
+            </template>
+            <span v-else class="player-panel__rating-empty">暂无评分</span>
+            <span v-if="getRating(titleId)?.myScore" class="player-panel__rating-mine">
+              我 {{ getRating(titleId)?.myScore }} 分
+            </span>
+            <el-button size="small" :icon="StarFilled" @click="ratingDialog = true">
+              {{ getRating(titleId)?.myScore ? '修改评分' : '去评分' }}
+            </el-button>
+          </div>
           <div class="player-panel__tech">
-            <el-tag size="small" :type="info.nativePlayable ? 'success' : 'warning'">{{ mode }}</el-tag>
-            <span>{{ info.videoCodec || '未知' }} / {{ info.audioCodec || '无音轨' }}</span>
+            <el-tag size="small" :type="useDirect ? 'success' : 'warning'">{{ mode }}</el-tag>
+            <el-tag v-if="selectedAudio" size="small" type="info">音轨 #{{ selectedAudio.ordinal + 1 }}</el-tag>
+            <el-tag v-if="selectedSubtitle" size="small" type="info">
+              字幕 {{ selectedSubtitle.mode === 'burn' ? '内嵌烧录' : '外挂' }}
+            </el-tag>
+            <span>{{ info.videoCodec || '未知' }} / {{ selectedAudio?.codec || info.audioCodec || '无音轨' }}</span>
             <span v-if="info.width">{{ info.width }}×{{ info.height }}</span>
             <span>{{ formatDuration(info.durationSeconds) }}</span>
             <span>{{ formatSize(info.size) }}</span>
@@ -288,6 +389,8 @@ function goBack() {
         </div>
       </aside>
     </div>
+
+    <MediaRatingDialog v-model="ratingDialog" :title-id="titleId" :title-name="title?.name" />
   </div>
 </template>
 
@@ -392,6 +495,38 @@ function goBack() {
       font-size: 12px;
       color: $text-secondary;
     }
+  }
+
+  &__rating {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid $border-color;
+    font-size: 12px;
+    color: $text-secondary;
+
+    .el-button {
+      margin-left: auto;
+    }
+  }
+
+  &__rating-score {
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1;
+    color: #ffac2d;
+  }
+
+  &__rating-mine {
+    color: $primary-color;
+    font-weight: 600;
+  }
+
+  &__rating-empty {
+    color: $text-secondary;
   }
 
   &__tech {
